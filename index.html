@@ -5,25 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Bounce Bound</title>
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
     background: #0a0a12;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    height: 100vh;
+    height: 100%;
     height: 100dvh;
     overflow: hidden;
     touch-action: none;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif;
     color: #fff;
+    overscroll-behavior: none;
   }
   #game {
     position: relative;
     width: 100%;
-    max-width: 430px;
     height: 100%;
-    max-height: 932px;
     background: radial-gradient(ellipse at center, #1a1a2e 0%, #0a0a12 100%);
   }
   canvas {
@@ -34,15 +30,30 @@
   }
   #ui {
     position: absolute;
-    top: 20px;
+    top: max(20px, env(safe-area-inset-top));
     left: 0;
     right: 0;
     text-align: center;
     pointer-events: none;
     text-shadow: 0 2px 10px rgba(0,0,0,0.8);
+    z-index: 10;
   }
   #score { font-size: 32px; font-weight: 700; letter-spacing: 1px; }
   #best { font-size: 14px; opacity: 0.7; margin-top: 4px; }
+  #hint {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.4s;
+    text-shadow: 0 2px 8px #000;
+    z-index: 5;
+  }
   #overlay {
     position: absolute;
     inset: 0;
@@ -50,14 +61,15 @@
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    background: rgba(0,0,0,0.65);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    background: rgba(0,0,0,0.7);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     text-align: center;
     padding: 30px;
+    z-index: 20;
   }
   #overlay h1 { font-size: 42px; margin-bottom: 10px; background: linear-gradient(135deg, #00f5ff, #ff00aa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-  #overlay p { font-size: 16px; opacity: 0.85; margin-bottom: 30px; line-height: 1.5; }
+  #overlay p { font-size: 16px; opacity: 0.9; margin-bottom: 30px; line-height: 1.5; }
   button {
     background: linear-gradient(135deg, #00f5ff, #ff00aa);
     border: none;
@@ -70,18 +82,34 @@
     box-shadow: 0 4px 20px rgba(0,245,255,0.4);
   }
   button:active { transform: scale(0.96); }
+  .tap-zone {
+    position: absolute;
+    bottom: 0;
+    width: 50%;
+    height: 40%;
+    opacity: 0.15;
+    pointer-events: none;
+    z-index: 2;
+    transition: opacity 0.2s;
+  }
+  .tap-zone.left { left: 0; background: linear-gradient(to right, #00f5ff, transparent); }
+  .tap-zone.right { right: 0; background: linear-gradient(to left, #ff00aa, transparent); }
+  .tap-zone.active { opacity: 0.35; }
 </style>
 </head>
 <body>
 <div id="game">
   <canvas id="c"></canvas>
+  <div class="tap-zone left" id="zoneL"></div>
+  <div class="tap-zone right" id="zoneR"></div>
+  <div id="hint">Tap left or right!</div>
   <div id="ui">
     <div id="score">0</div>
     <div id="best">Best: 0</div>
   </div>
   <div id="overlay">
     <h1>Bounce Bound</h1>
-    <p>Tap left or right to bounce.<br>Stay on the platforms.<br>Collect orbs. Avoid the spikes.</p>
+    <p>Tap the left or right side of the screen<br>to bounce left or right.<br><br>Stay on the platforms and collect orbs!</p>
     <button id="start">Play</button>
   </div>
 </div>
@@ -93,8 +121,11 @@ const scoreEl = document.getElementById('score');
 const bestEl = document.getElementById('best');
 const overlay = document.getElementById('overlay');
 const startBtn = document.getElementById('start');
+const hint = document.getElementById('hint');
+const zoneL = document.getElementById('zoneL');
+const zoneR = document.getElementById('zoneR');
 
-let W, H, dpr;
+let W = 0, H = 0, dpr = 1;
 let ball, platforms, orbs, particles;
 let score = 0, best = parseInt(localStorage.getItem('bb_best') || '0');
 let gameOver = false, playing = false;
@@ -104,24 +135,25 @@ let speed = 1;
 function resize() {
   const rect = canvas.parentElement.getBoundingClientRect();
   dpr = Math.min(window.devicePixelRatio || 1, 3);
-  W = rect.width;
-  H = rect.height;
-  canvas.width = W * dpr;
-  canvas.height = H * dpr;
+  W = rect.width || window.innerWidth;
+  H = rect.height || window.innerHeight;
+  canvas.width = Math.floor(W * dpr);
+  canvas.height = Math.floor(H * dpr);
   canvas.style.width = W + 'px';
   canvas.style.height = H + 'px';
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 100));
 resize();
 
 function reset() {
   ball = {
     x: W / 2,
-    y: H * 0.35,
+    y: H * 0.28,
     vx: 0,
-    vy: 0,
-    r: 16,
+    vy: -2,
+    r: 18,
     trail: []
   };
   platforms = [];
@@ -133,63 +165,58 @@ function reset() {
   scoreEl.textContent = '0';
   bestEl.textContent = 'Best: ' + best;
 
-  // Initial platforms
-  for (let i = 0; i < 6; i++) {
-    spawnPlatform(H * 0.5 + i * 90);
+  // Closer initial platforms so you have time to react
+  for (let i = 0; i < 7; i++) {
+    spawnPlatform(H * 0.45 + i * 85);
   }
 }
 
 function spawnPlatform(y) {
-  const w = 80 + Math.random() * 100;
-  const x = 40 + Math.random() * (W - w - 80);
+  const w = 90 + Math.random() * 110;
+  const x = 30 + Math.random() * (W - w - 60);
   platforms.push({
-    x, y, w, h: 12,
-    vx: (Math.random() - 0.5) * 0.8 * speed,
+    x, y, w, h: 14,
+    vx: (Math.random() - 0.5) * 0.7 * speed,
     passed: false
   });
 }
 
 function spawnOrb(y) {
-  if (Math.random() > 0.55) return;
+  if (Math.random() > 0.6) return;
   orbs.push({
-    x: 50 + Math.random() * (W - 100),
-    y: y - 40,
-    r: 10,
+    x: 40 + Math.random() * (W - 80),
+    y: y - 50,
+    r: 11,
     collected: false
   });
 }
 
 function update(dt) {
   if (!playing || gameOver) return;
-  dt = Math.min(dt, 32);
-  speed = 1 + score * 0.015;
+  dt = Math.min(dt || 16, 40);
+  speed = 1 + score * 0.012;
 
-  // Ball physics
-  ball.vy += 0.35 * speed;
+  ball.vy += 0.32 * speed;
   ball.x += ball.vx;
   ball.y += ball.vy;
 
-  // Trail
   ball.trail.push({ x: ball.x, y: ball.y });
-  if (ball.trail.length > 12) ball.trail.shift();
+  if (ball.trail.length > 10) ball.trail.shift();
 
-  // Bounce off walls
-  if (ball.x < ball.r) { ball.x = ball.r; ball.vx *= -0.7; }
-  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx *= -0.7; }
+  if (ball.x < ball.r) { ball.x = ball.r; ball.vx *= -0.75; }
+  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx *= -0.75; }
 
-  // Platforms
   for (let i = platforms.length - 1; i >= 0; i--) {
     const p = platforms[i];
     p.x += p.vx;
-    if (p.x < 10 || p.x + p.w > W - 10) p.vx *= -1;
+    if (p.x < 15 || p.x + p.w > W - 15) p.vx *= -1;
 
-    // Collision
     if (ball.vy > 0 &&
         ball.x + ball.r > p.x && ball.x - ball.r < p.x + p.w &&
-        ball.y + ball.r > p.y && ball.y + ball.r < p.y + p.h + 8) {
+        ball.y + ball.r > p.y && ball.y + ball.r < p.y + p.h + 10) {
       ball.y = p.y - ball.r;
-      ball.vy = -9.5 * Math.min(speed, 1.6);
-      ball.vx += p.vx * 0.3;
+      ball.vy = -10 * Math.min(speed, 1.5);
+      ball.vx += p.vx * 0.25;
       if (!p.passed) {
         p.passed = true;
         score++;
@@ -203,7 +230,6 @@ function update(dt) {
     }
   }
 
-  // Orbs
   for (let i = orbs.length - 1; i >= 0; i--) {
     const o = orbs[i];
     const dx = ball.x - o.x, dy = ball.y - o.y;
@@ -215,48 +241,44 @@ function update(dt) {
     }
   }
 
-  // Scroll world when ball is high
-  if (ball.y < H * 0.35) {
-    const dy = H * 0.35 - ball.y;
+  if (ball.y < H * 0.32) {
+    const dy = H * 0.32 - ball.y;
     ball.y += dy;
     platforms.forEach(p => p.y += dy);
     orbs.forEach(o => o.y += dy);
   }
 
-  // Remove off-screen
-  platforms = platforms.filter(p => p.y < H + 50);
-  orbs = orbs.filter(o => o.y < H + 50);
+  platforms = platforms.filter(p => p.y < H + 60);
+  orbs = orbs.filter(o => o.y < H + 60);
 
-  // Spawn new
-  const lowest = Math.max(...platforms.map(p => p.y), 0);
-  if (lowest < H + 100) {
-    spawnPlatform(lowest + 80 + Math.random() * 40);
-    spawnOrb(lowest + 40);
+  const lowest = platforms.length ? Math.max(...platforms.map(p => p.y)) : 0;
+  if (lowest < H + 80) {
+    spawnPlatform(lowest + 75 + Math.random() * 35);
+    spawnOrb(lowest + 30);
   }
 
-  // Game over
-  if (ball.y > H + 50) {
+  if (ball.y > H + 40) {
     gameOver = true;
     playing = false;
     overlay.style.display = 'flex';
     overlay.querySelector('h1').textContent = 'Game Over';
     overlay.querySelector('p').innerHTML = `Score: ${score}<br>Best: ${best}`;
     startBtn.textContent = 'Play Again';
+    hint.style.opacity = '0';
   }
 
-  // Particles
   particles.forEach(p => {
-    p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life -= 0.02;
+    p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 0.025;
   });
   particles = particles.filter(p => p.life > 0);
 }
 
 function spawnParticles(x, y, color) {
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 14; i++) {
     particles.push({
       x, y,
-      vx: (Math.random() - 0.5) * 6,
-      vy: (Math.random() - 0.5) * 6 - 2,
+      vx: (Math.random() - 0.5) * 7,
+      vy: (Math.random() - 0.5) * 7 - 2,
       life: 1,
       color
     });
@@ -268,65 +290,67 @@ function draw() {
 
   // Platforms
   platforms.forEach(p => {
-    const grad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
-    grad.addColorStop(0, '#00f5ff');
-    grad.addColorStop(1, '#0088aa');
-    ctx.fillStyle = grad;
+    ctx.fillStyle = '#00e5ff';
+    ctx.shadowColor = '#00e5ff';
+    ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.roundRect(p.x, p.y, p.w, p.h, 6);
-    ctx.fill();
-    ctx.shadowColor = '#00f5ff';
-    ctx.shadowBlur = 12;
+    if (ctx.roundRect) {
+      ctx.roundRect(p.x, p.y, p.w, p.h, 7);
+    } else {
+      ctx.rect(p.x, p.y, p.w, p.h);
+    }
     ctx.fill();
     ctx.shadowBlur = 0;
   });
 
   // Orbs
   orbs.forEach(o => {
-    ctx.fillStyle = '#ffdd44';
-    ctx.shadowColor = '#ffdd44';
-    ctx.shadowBlur = 16;
+    ctx.fillStyle = '#ffee55';
+    ctx.shadowColor = '#ffee55';
+    ctx.shadowBlur = 14;
     ctx.beginPath();
     ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
     ctx.fill();
     ctx.shadowBlur = 0;
   });
 
-  // Ball trail
-  ball.trail.forEach((t, i) => {
-    const a = i / ball.trail.length;
-    ctx.fillStyle = `rgba(255, 100, 200, ${a * 0.4})`;
-    ctx.beginPath();
-    ctx.arc(t.x, t.y, ball.r * a * 0.7, 0, Math.PI * 2);
-    ctx.fill();
-  });
+  // Trail
+  if (ball) {
+    ball.trail.forEach((t, i) => {
+      const a = (i + 1) / ball.trail.length;
+      ctx.fillStyle = `rgba(255, 80, 180, ${a * 0.35})`;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, ball.r * a * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    });
 
-  // Ball
-  const ballGrad = ctx.createRadialGradient(ball.x - 4, ball.y - 4, 2, ball.x, ball.y, ball.r);
-  ballGrad.addColorStop(0, '#ffffff');
-  ballGrad.addColorStop(0.4, '#ff66cc');
-  ballGrad.addColorStop(1, '#aa0066');
-  ctx.fillStyle = ballGrad;
-  ctx.shadowColor = '#ff00aa';
-  ctx.shadowBlur = 20;
-  ctx.beginPath();
-  ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.shadowBlur = 0;
+    // Ball
+    const ballGrad = ctx.createRadialGradient(ball.x - 5, ball.y - 5, 3, ball.x, ball.y, ball.r);
+    ballGrad.addColorStop(0, '#fff');
+    ballGrad.addColorStop(0.45, '#ff77dd');
+    ballGrad.addColorStop(1, '#cc0077');
+    ctx.fillStyle = ballGrad;
+    ctx.shadowColor = '#ff00aa';
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
 
   // Particles
   particles.forEach(p => {
-    ctx.globalAlpha = p.life;
+    ctx.globalAlpha = Math.max(0, p.life);
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
   });
   ctx.globalAlpha = 1;
 }
 
 function loop(t) {
-  const dt = t - lastTime;
+  const dt = lastTime ? t - lastTime : 16;
   lastTime = t;
   update(dt);
   draw();
@@ -335,22 +359,33 @@ function loop(t) {
 
 function bounce(side) {
   if (!playing || gameOver) return;
-  ball.vx = side * (5.5 + Math.min(score * 0.05, 3));
-  ball.vy = Math.min(ball.vy, -2);
+  ball.vx = side * (6 + Math.min(score * 0.04, 2.5));
+  if (ball.vy > -3) ball.vy = -3;
+  // Flash zone
+  const zone = side < 0 ? zoneL : zoneR;
+  zone.classList.add('active');
+  setTimeout(() => zone.classList.remove('active'), 120);
 }
 
-// Touch / mouse
-canvas.addEventListener('pointerdown', e => {
+function handleInput(e) {
   e.preventDefault();
+  if (!playing || gameOver) return;
+  const clientX = (e.touches && e.touches[0]) ? e.touches[0].clientX : e.clientX;
   const rect = canvas.getBoundingClientRect();
-  const x = e.clientX - rect.left;
+  const x = clientX - rect.left;
   bounce(x < W / 2 ? -1 : 1);
-});
+}
+
+canvas.addEventListener('pointerdown', handleInput, { passive: false });
+canvas.addEventListener('touchstart', handleInput, { passive: false });
 
 startBtn.addEventListener('click', () => {
   overlay.style.display = 'none';
   playing = true;
+  resize();
   reset();
+  hint.style.opacity = '1';
+  setTimeout(() => { hint.style.opacity = '0'; }, 2500);
 });
 
 bestEl.textContent = 'Best: ' + best;
